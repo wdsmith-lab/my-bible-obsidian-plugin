@@ -52,6 +52,10 @@ class MyBibleSettings {
 
 	store_locally: boolean
 
+	footnotes_enabled: boolean
+	footnotes_heading: string
+	footnotes_format: string
+
 	padded_order: boolean
 	book_folders_enabled: boolean
 	book_name_format: string
@@ -116,6 +120,10 @@ const DEFAULT_SETTINGS: MyBibleSettings = {
 	chapter_name_format: "{book} {chapter}",
 	book_name_capitalization: "name_case",
 	book_name_abbreviated: false,
+	
+	footnotes_enabled: true,
+	footnotes_heading: "## Footnotes",
+	footnotes_format: "[^{verse}-{index}]: {text}",
 	padded_order: true,
 	padded_chapter: false,
 	book_ordering: "christian",
@@ -2010,6 +2018,37 @@ class BuilderModal extends Modal {
 		new Setting(containerEl).nameEl.createEl("h4", { text: "Verses" })
 
 		this.renderVerseFormat(new Setting(containerEl))
+
+		// Footnotes settings
+		new Setting(containerEl)
+			.setName('Enable footnotes')
+			.setDesc('When active, footnotes from the translation will be included at the bottom of each chapter.')
+			.addToggle(toggle => toggle
+				.setValue(this.plugin.settings.footnotes_enabled)
+				.onChange(async (value) => {
+					this.plugin.settings.footnotes_enabled = value
+					await this.plugin.saveSettings()
+				}))
+
+		new Setting(containerEl)
+			.setName('Footnotes heading')
+			.setDesc('The heading text to use for the footnotes section at the bottom of each chapter.')
+			.addText(text => text
+				.setValue(this.plugin.settings.footnotes_heading)
+				.onChange(async (value) => {
+					this.plugin.settings.footnotes_heading = value
+					await this.plugin.saveSettings()
+				}))
+
+		new Setting(containerEl)
+			.setName('Footnote format')
+			.setDesc('The format for each footnote. Available variables: {verse} for verse number, {index} for footnote index within the verse, {text} for footnote content.')
+			.addText(text => text
+				.setValue(this.plugin.settings.footnotes_format)
+				.onChange(async (value) => {
+					this.plugin.settings.footnotes_format = value
+					await this.plugin.saveSettings()
+				}))
 
 		new Setting(containerEl)
 			.setName('Build with dynamic verses')
