@@ -521,7 +521,9 @@ export default class MyBible extends Plugin {
 					file_promises.push(new Promise(async () => {
 						ctx.set_chapter(chapter);
 						let texts_of_chapter = texts_of_book[chapter]
-
+						console.log("my-bible: Building chapter {0} of book {1}");
+						console.log(JSON.stringify(texts_of_chapter));
+						
 						// Assemble verses
 						ctx.verses_text = ""
 						let added_verse_count = 0
@@ -694,6 +696,15 @@ class BuildContext {
 	verse: number = 0
 	verse_counts: VerseCounts
 	plugin: MyBible
+	footnotes_text: string = ""
+	verse_footnotes: Record<number, string[]> = {}
+
+	format_footnote(verse: number, index: number, text: string): string {
+		return this.plugin.settings.footnotes_format
+			.replace(/{verse}/g, String(verse))
+			.replace(/{index}/g, String(index))
+			.replace(/{text}/g, text);
+	}
 
 	/// Find index of book by ID
 	find_book(book_id:BookId):number {
@@ -759,7 +770,8 @@ class BuildContext {
 	}
 	
 	format_chapter_body(): string {
-		return this.plugin.settings.chapter_body_format
+		console.log("my-bible: Formatting chapter body");
+		let body = this.plugin.settings.chapter_body_format
 			.replace(/{translation}/g, String(this.translation))
 			.replace(/{book}/g, this.format_book_name_without_order(this.book))
 			.replace(/{book_name_full}/g, this.format_book_name_without_order(this.book, undefined, BookNameStyle.Full))
@@ -783,6 +795,26 @@ class BuildContext {
 			.replace(/{final_chapter}/g, String(this.book.chapters.last()))
 			.replace(/{final_chapter_name}/g, this.format_chapter_name("final"))
 			.replace(/{verses}/g, this.verses_text)
+
+		// Add footnotes section if enabled and footnotes exist
+		console.log("Checking footnotes for chapter body formatting");
+		console.log(JSON.stringify(this.verse_footnotes));
+
+		if (this.plugin.settings.footnotes_enabled && 
+			Object.keys(this.verse_footnotes).length > 0) {
+			
+			body += "\n\n" + this.plugin.settings.footnotes_heading + "\n\n";
+			
+			// Add formatted footnotes
+			Object.entries(this.verse_footnotes).forEach(([verseStr, footnotes]) => {
+				const verse = parseInt(verseStr, 10);
+				footnotes.forEach((text: string, index: number) => {
+					body += this.format_footnote(verse, index + 1, text) + "\n";
+				});
+			});
+		}
+
+		return body;
 	}
 
 	format_chapter_name(tense:string="current", custom_chapter:number|null = null): string {
@@ -886,11 +918,15 @@ class BuildContext {
 				)
 				+ "```"
 		} else {
-			verse_text = this.plugin.bible_api.parse_html(
-				this.translation_texts.books[this.book.id][this.chapter][this.verse] ?? ""
-			)
-			if (verse_text === undefined) {
-				return ""
+			const verseData = this.translation_texts.books[this.book.id][this.chapter][this.verse];
+			if (!verseData) {
+				return "";
+			}
+			verse_text = this.plugin.bible_api.parse_html(verseData.text)
+			
+			// Store footnotes for later
+			if (verseData.footnotes && verseData.footnotes.length > 0) {
+				this.verse_footnotes[this.verse] = verseData.footnotes;
 			}
 		}
 
@@ -1172,6 +1208,11 @@ class VerseCounts {
 	}
 }
 
+interface VerseData {
+	text: string;
+	footnotes?: string[];
+}
+
 interface TranslationData {
 	translation: string;
 	books: Record<BookId, Record<number, ChapterData>>;
@@ -1205,8 +1246,13 @@ class BookData {
 
 type BookId = number;
 
-/// A record of verses to texts
-type ChapterData = Record<number, string>;
+/// A record of verses to texts and footnotes
+interface ChapterData {
+    [verse: number]: {
+        text: string;
+        footnotes?: string[];
+    }
+}
 
 /// Ensures all coroutines wait for the same piece of code to finish
 class SyncCache {
@@ -1301,7 +1347,7 @@ class BibleAPI {
 			book_id,
 			chapter,
 		);
-		return chapter_data[verse] || "";
+		return chapter_data[verse]?.text || "";
 	}
 
 	async _get_verse_count(translation:string): Promise<VerseCounts> {
@@ -1697,6 +1743,18 @@ class BollsLifeBibleAPI extends BibleAPI {
 	cache_clear_timer: Promise<null> | null = null
 	sync_cache: SyncCache = new SyncCache()
 
+	private parseFootnotes(html: string): string[] {
+		if (!html) return [];
+		// Split HTML comment into study notes by br tags
+		let notes = html.split("<br>").map(note => {
+			// Remove HTML tags
+			return note
+				.replace(/<\/?[^>]+(>|$)/g, "")
+				.trim();
+		}).filter(note => note.length > 0);
+		return notes;
+	}
+
 	async _get_chapter(
 		translation: string,
 		book_id: number,
@@ -1709,13 +1767,16 @@ class BollsLifeBibleAPI extends BibleAPI {
 					.format(translation, String(book_id), String(chapter))
 			));
 
-			let texts:ChapterData = {}
+			let chapter_data:ChapterData = {}
 			for (const data of verse_data_list) {
 				let verse = data["verse"]
-				texts[verse] = String(data["text"])
+				chapter_data[verse] = {
+					text: String(data["text"]),
+					footnotes: data["comment"] ? this.parseFootnotes(data["comment"]) : undefined
+				}
 			}
 
-			return texts
+			return chapter_data
 		} catch (e) {
 			if (e instanceof Error && e.message.startsWith("No book exists by name")) {
 				return [];
@@ -1743,6 +1804,7 @@ class BollsLifeBibleAPI extends BibleAPI {
 				let curr_chapter = -1;
 				for (const data of verses) {
 					let verse_text = String(data["text"])
+					let comment = data["comment"]
 
 					let verse = data["verse"]
 	
@@ -1750,13 +1812,16 @@ class BollsLifeBibleAPI extends BibleAPI {
 					curr_chapter = data["chapter"]
 	
 					if (!(curr_book_id in bible.books)) {
-						bible.books[curr_book_id] = []	
+						bible.books[curr_book_id] = {}	
 					}
 					if (!(curr_chapter in bible.books[curr_book_id])) {
 						bible.books[curr_book_id][curr_chapter] = {}
 					}
 	
-					bible.books[curr_book_id][curr_chapter][verse] = verse_text
+					bible.books[curr_book_id][curr_chapter][verse] = {
+						text: verse_text,
+						footnotes: comment ? this.parseFootnotes(comment) : undefined
+					}
 					i += 1;
 				}
 				ok(null);
@@ -1895,14 +1960,45 @@ class BuilderModal extends Modal {
 		this.builder.translation_texts = {
 			"translation": this.builder.translation,
 			"books": {
-				1: {1: ["UNREACHABLE"]},
-				22: {5: ["UNREACHABLE"]},
-				43: {11: [
-					"", "", "", "", "", "", "", "", "", "",
-					"", "", "", "", "", "", "", "", "", "",
-					"", "", "", "", "", "", "", "", "", "",
-					"Jesus wept.",
-				]}
+				1: {1: {1: {text: "UNREACHABLE"}}},
+				22: {5: {1: {text: "UNREACHABLE"}}},
+				43: {11: {
+					1: {text: ""},
+					2: {text: ""},
+					3: {text: ""},
+					4: {text: ""},
+					5: {text: ""},
+					6: {text: ""},
+					7: {text: ""},
+					8: {text: ""},
+					9: {text: ""},
+					10: {text: ""},
+					11: {text: ""},
+					12: {text: ""},
+					13: {text: ""},
+					14: {text: ""},
+					15: {text: ""},
+					16: {text: ""},
+					17: {text: ""},
+					18: {text: ""},
+					19: {text: ""},
+					20: {text: ""},
+					21: {text: ""},
+					22: {text: ""},
+					23: {text: ""},
+					24: {text: ""},
+					25: {text: ""},
+					26: {text: ""},
+					27: {text: ""},
+					28: {text: ""},
+					29: {text: ""},
+					30: {text: ""},
+					31: {text: ""},
+					32: {text: ""},
+					33: {text: ""},
+					34: {text: ""},
+					35: {text: "Jesus wept."},
+				}}
 			}
 		}
 		this.builder.chapter = 11
